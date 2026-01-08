@@ -1,0 +1,1410 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Instanced Mesh Head Demo v3 - Spiky Spheres</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #0a0a0f;
+            overflow: hidden;
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+        }
+
+        #info {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 14px;
+            z-index: 100;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 18px;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="loading">Loading model...</div>
+    <div id="info">
+        <p>Lee Perry Smith + Spiky Spheres</p>
+        <p id="count"></p>
+        <p id="scheme"></p>
+    </div>
+
+    <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.172.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.172.0/examples/jsm/"
+      }
+    }
+  </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        let scene, renderer, camera, controls;
+        let composer;
+        let instancedMeshes = [];  // 5種類のInstancedMesh
+        let positions, normals, count;
+        let randomOffsets = [];
+        let meshAssignments = [];  // 各インスタンスがどのメッシュに属するか
+        const dummy = new THREE.Object3D();
+
+        // 8つのカラースキーム（レトロ4つ + ダーク4つ）
+        const colorSchemes = [
+            // === レトロ系 ===
+            // 1. レトロカー（ティール×ベージュ×グリーン）
+            {
+                name: 'retro-car',
+                baseHues: [0.47, 0.12, 0.38, 0.47, 0.12],
+                lightColors: [0x50B6AB, 0xBAB190, 0x6C9575],
+            },
+            // 2. オーディオウェーブ（クリーム×マスタード×テラコッタ）
+            {
+                name: 'audio-wave',
+                baseHues: [0.12, 0.03, 0.12, 0.03, 0.0],
+                lightColors: [0xDDC470, 0xCC6E55, 0x573B3A],
+            },
+            // 3. マウンテン（ゴールド×オレンジ×ティール）
+            {
+                name: 'mountain',
+                baseHues: [0.12, 0.07, 0.52, 0.07, 0.52],
+                lightColors: [0xE3D096, 0xFD9301, 0x53929B],
+            },
+            // 4. トロピカル（グリーン×オレンジ×パープル）
+            {
+                name: 'tropical',
+                baseHues: [0.25, 0.05, 0.15, 0.85, 0.25],
+                lightColors: [0xD6F1C4, 0xE95D2A, 0x643754],
+            },
+            // === ダーク系 ===
+            // 5. Midnight Shadows（ダークネイビー×コーラルレッド）
+            {
+                name: 'midnight',
+                baseHues: [0.62, 0.65, 0.6, 0.97, 0.62],
+                lightColors: [0x0F3460, 0xE94560, 0x16213E],
+            },
+            // 6. Twilight Hues（パープルグラデーション）
+            {
+                name: 'twilight',
+                baseHues: [0.75, 0.78, 0.73, 0.83, 0.75],
+                lightColors: [0x4B0082, 0x8A2BE2, 0xDA70D6],
+            },
+            // 7. Deep Sea Abyss（深海ブルーグラデ）
+            {
+                name: 'deepsea',
+                baseHues: [0.58, 0.6, 0.57, 0.55, 0.5],
+                lightColors: [0x001F3F, 0x005B96, 0x007BFF],
+            },
+            // 8. Forest Dusk（フォレストグリーン）
+            {
+                name: 'forest',
+                baseHues: [0.28, 0.32, 0.25, 0.38, 0.3],
+                lightColors: [0x2E3A24, 0x6B8E23, 0x4A5E3D],
+            },
+        ];
+
+        let currentSchemeIndex = 0;
+        let schemeTransition = 0;
+        let lastSchemeIndex = -1;  // パーティクル色更新用
+        const SCHEME_DURATION = 15;  // 各スキーム15秒
+        const TRANSITION_DURATION = 2;  // 切り替え2秒
+
+        // ワイヤーフレームエフェクト用
+        let wireframeMesh = null;
+        let wireframeOriginalPositions = null;  // 元の頂点位置を保存
+        let headGroup = null;  // 頭全体のグループ
+
+        // 光の粒子エフェクト用
+        let particles = null;
+        let particlePositions = [];
+        const PARTICLE_COUNT = 4000;  // 粒子の数（3000 → 4000）
+
+        // パーティクル集合点（グローバルで定義してアニメーションで動的参照）
+        const upperCenter = { x: 0, y: 2.3, z: 0.3 };    // 眉間（y を上げる）
+        const lowerCenter = { x: 0, y: -3.5, z: 0.12 };  // 胸（y を下げる）
+
+        // 動くライト用
+        let movingLights = [];
+
+        // 各インスタンスの発光タイミング用（グローバル）
+        let glowTimings = [];
+
+        // クリック爆発エフェクト用
+        let isExploding = false;
+        let explodeStartTime = 0;
+        let explodeDuration = 3.0;  // 3秒で戻る
+
+        // 爆発係数を計算する関数
+        function getExplodeFactor() {
+            if (!isExploding) return 0;
+            const elapsed = performance.now() / 1000 - explodeStartTime;
+            if (elapsed > explodeDuration) {
+                isExploding = false;
+                return 0;
+            }
+            // 最初に広がって戻る（sin波）
+            return Math.sin(elapsed / explodeDuration * Math.PI) * 2.0;
+        }
+
+        // ===== 有機的なウニ型ジオメトリを作る関数 =====
+        // トゲをセグメント化して曲げる
+        function createSpikySphereGeometry(baseWidth, spikeLength, spikeCount, detail = 1) {
+            const vertices = [];
+            const colors = [];   // 頂点カラー
+            const indices = [];
+            // detailに応じてセグメント数と辺数を調整（大きいほど滑らか）
+            const segments = Math.floor(6 + detail * 6);   // 6〜12
+            const sides = Math.floor(5 + detail * 4);      // 5〜9
+
+            // 疑似乱数生成（シード付き）
+            function seededRandom(seed) {
+                const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+                return x - Math.floor(x);
+            }
+
+            // 球面上に均等に点を配置（フィボナッチ球）
+            const points = [];
+            const goldenRatio = (1 + Math.sqrt(5)) / 2;
+
+            for (let i = 0; i < spikeCount; i++) {
+                const theta = 2 * Math.PI * i / goldenRatio;
+                const phi = Math.acos(1 - 2 * (i + 0.5) / spikeCount);
+
+                const x = Math.sin(phi) * Math.cos(theta);
+                const y = Math.sin(phi) * Math.sin(theta);
+                const z = Math.cos(phi);
+
+                points.push({ x, y, z });
+            }
+
+            let vertexIndex = 0;
+
+            for (let i = 0; i < points.length; i++) {
+                const p = points[i];
+                const seed = i * 137.5;
+
+                // トゲごとに色相をランダムにずらす（大きくバリエーションをつける）
+                const hueShift = seededRandom(seed + 10) * 2.0 - 1.0;  // -1.0〜+1.0（色相が大きく変わる）
+                const satShift = seededRandom(seed + 11) * 0.5;  // 0〜0.5
+
+                // HSL → RGB 変換関数
+                const hslToRgb = (h, s, l) => {
+                    let r, g, b;
+                    if (s === 0) {
+                        r = g = b = l;
+                    } else {
+                        const hue2rgb = (p, q, t) => {
+                            if (t < 0) t += 1;
+                            if (t > 1) t -= 1;
+                            if (t < 1 / 6) return p + (q - p) * 6 * t;
+                            if (t < 1 / 2) return q;
+                            if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+                            return p;
+                        };
+                        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+                        const p = 2 * l - q;
+                        r = hue2rgb(p, q, h + 1 / 3);
+                        g = hue2rgb(p, q, h);
+                        b = hue2rgb(p, q, h - 1 / 3);
+                    }
+                    return { r, g, b };
+                };
+
+                // 法線に垂直なベクトルを2つ求める
+                let perpX = 0, perpY = 1, perpZ = 0;
+                if (Math.abs(p.y) > 0.9) {
+                    perpX = 1; perpY = 0; perpZ = 0;
+                }
+
+                // 外積で垂直ベクトル1
+                let c1x = p.y * perpZ - p.z * perpY;
+                let c1y = p.z * perpX - p.x * perpZ;
+                let c1z = p.x * perpY - p.y * perpX;
+                let len = Math.sqrt(c1x * c1x + c1y * c1y + c1z * c1z);
+                c1x /= len; c1y /= len; c1z /= len;
+
+                // 外積で垂直ベクトル2
+                let c2x = p.y * c1z - p.z * c1y;
+                let c2y = p.z * c1x - p.x * c1z;
+                let c2z = p.x * c1y - p.y * c1x;
+                len = Math.sqrt(c2x * c2x + c2y * c2y + c2z * c2z);
+                c2x /= len; c2y /= len; c2z /= len;
+
+                // 各セグメントの中心点を計算（曲がりを加える）
+                const centerPoints = [];
+                let dirX = p.x, dirY = p.y, dirZ = p.z;  // 現在の方向
+                let posX = p.x * 0.01, posY = p.y * 0.01, posZ = p.z * 0.01;  // 開始位置
+
+                // 曲がりのパラメータ
+                const bendAmount = 0.15 + seededRandom(seed) * 0.2;
+                const bendPhase = seededRandom(seed + 1) * Math.PI * 2;
+                const twistAmount = seededRandom(seed + 2) * 0.3;
+
+                for (let s = 0; s <= segments; s++) {
+                    const t = s / segments;
+                    const segLen = spikeLength / segments;
+
+                    // うねり（サイン波で曲げる）
+                    const bend = Math.sin(t * Math.PI * 2 + bendPhase) * bendAmount * t;
+                    const twist = Math.sin(t * Math.PI * 3) * twistAmount * t;
+
+                    // 曲げた方向を計算
+                    const curveX = dirX + c1x * bend + c2x * twist;
+                    const curveY = dirY + c1y * bend + c2y * twist;
+                    const curveZ = dirZ + c1z * bend + c2z * twist;
+                    const curveLen = Math.sqrt(curveX * curveX + curveY * curveY + curveZ * curveZ);
+
+                    centerPoints.push({
+                        x: posX,
+                        y: posY,
+                        z: posZ,
+                        // 太さ：根元が太く、先端に向かって細く + うねり
+                        radius: baseWidth * (1 - t * 0.9) * (1 + Math.sin(t * Math.PI * 4) * 0.2),
+                        // ローカル座標系
+                        c1x, c1y, c1z, c2x, c2y, c2z
+                    });
+
+                    // 次のセグメントへ移動
+                    posX += (curveX / curveLen) * segLen;
+                    posY += (curveY / curveLen) * segLen;
+                    posZ += (curveZ / curveLen) * segLen;
+
+                    // 方向を少し更新
+                    dirX = curveX / curveLen;
+                    dirY = curveY / curveLen;
+                    dirZ = curveZ / curveLen;
+                }
+
+                // 各セグメントの頂点を生成
+                const startIdx = vertexIndex;
+                for (let s = 0; s <= segments; s++) {
+                    const cp = centerPoints[s];
+                    const radius = cp.radius;
+                    const t = s / segments;
+
+                    // グラデーション: HSLで色相を変える
+                    const hue = (hueShift + 1.0) / 2.0;  // 0〜1にマッピング
+                    const saturation = 0.6 + satShift;
+                    const lightness = 0.2 + t * 0.25;  // 根元0.2、先端0.45
+
+                    const rgb = hslToRgb(hue, saturation, lightness);
+                    const r = rgb.r;
+                    const g = rgb.g;
+                    const b = rgb.b;
+
+                    for (let side = 0; side < sides; side++) {
+                        const angle = (side / sides) * Math.PI * 2;
+                        const cos = Math.cos(angle);
+                        const sin = Math.sin(angle);
+
+                        const vx = cp.x + (cp.c1x * cos + cp.c2x * sin) * radius;
+                        const vy = cp.y + (cp.c1y * cos + cp.c2y * sin) * radius;
+                        const vz = cp.z + (cp.c1z * cos + cp.c2z * sin) * radius;
+
+                        vertices.push(vx, vy, vz);
+                        colors.push(r, g, b);
+                        vertexIndex++;
+                    }
+                }
+
+                // 先端の頂点（1点）- 最も明るく（同じ色相で明るさMAX）
+                const tipIdx = vertexIndex;
+                const lastCenter = centerPoints[segments];
+                vertices.push(lastCenter.x, lastCenter.y, lastCenter.z);
+                // 先端は明るさ0.85で
+                const tipHue = (hueShift + 1.0) / 2.0;
+                const tipColor = hslToRgb(tipHue, 0.8, 0.55);
+                colors.push(tipColor.r, tipColor.g, tipColor.b);
+                vertexIndex++;
+
+                // 面を生成（セグメント間を接続）
+                for (let s = 0; s < segments; s++) {
+                    const ringStart1 = startIdx + s * sides;
+                    const ringStart2 = startIdx + (s + 1) * sides;
+
+                    for (let side = 0; side < sides; side++) {
+                        const next = (side + 1) % sides;
+
+                        // 2つの三角形で四角形を構成
+                        indices.push(ringStart1 + side, ringStart2 + side, ringStart2 + next);
+                        indices.push(ringStart1 + side, ringStart2 + next, ringStart1 + next);
+                    }
+                }
+
+                // 先端を閉じる
+                const lastRingStart = startIdx + segments * sides;
+                for (let side = 0; side < sides; side++) {
+                    const next = (side + 1) % sides;
+                    indices.push(lastRingStart + side, tipIdx, lastRingStart + next);
+                }
+            }
+
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+            geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            geometry.setIndex(indices);
+            geometry.computeVertexNormals();
+
+            return geometry;
+        }
+
+        init();
+
+        function init() {
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setAnimationLoop(animate);
+            document.body.appendChild(renderer.domElement);
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x0a0a0f);
+
+            camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 1, 1000);
+            camera.position.set(0, 0, 300);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.autoRotate = true;
+            controls.autoRotateSpeed = 0.5;
+
+            // クリックで爆発エフェクト
+            renderer.domElement.addEventListener('click', () => {
+                if (!isExploding) {
+                    isExploding = true;
+                    explodeStartTime = performance.now() / 1000;
+                }
+            });
+
+            // Bloom エフェクト設定
+            composer = new EffectComposer(renderer);
+            const renderPass = new RenderPass(scene, camera);
+            composer.addPass(renderPass);
+            const bloomPass = new UnrealBloomPass(
+                new THREE.Vector2(window.innerWidth, window.innerHeight),
+                1.0,   // 強度を下げる（1.5 → 1.0）
+                0.3,   // 半径を下げる（0.4 → 0.3）
+                0.9    // 閾値を上げる（0.85 → 0.9）
+            );
+            composer.addPass(bloomPass);
+
+            // Lighting - 動く光源で照らす
+            const ambientLight = new THREE.AmbientLight(0x101018, 0.3);
+            scene.add(ambientLight);
+
+            // 上から暖色、下から寒色の環境光（コントラストのため無効化）
+            // const hemiLight = new THREE.HemisphereLight(0x666688, 0x222233, 0.3);
+            // scene.add(hemiLight);
+
+            // 動くライトを作成（8個、異なる軌道・速度で周回）
+            const lightConfigs = [
+                { color: 0x00ffff, intensity: 2500, radius: 250, speed: 0.08, phase: 0, tilt: 0.2 },
+                { color: 0xff0088, intensity: 2000, radius: 280, speed: 0.06, phase: Math.PI * 0.7, tilt: 0.6 },
+                { color: 0x00ff88, intensity: 1500, radius: 260, speed: 0.07, phase: Math.PI * 1.4, tilt: 0.4 },
+            ];
+
+            for (const config of lightConfigs) {
+                const light = new THREE.PointLight(config.color, config.intensity, 0, 1.0);
+                // distance=0 で無限遠まで届く、decay=1.0 で減衰を緩やかに（範囲が広がる）
+                scene.add(light);
+                movingLights.push({
+                    light,
+                    radius: config.radius,
+                    speed: config.speed,
+                    phase: config.phase,
+                    tilt: config.tilt,
+                });
+            }
+
+            // Load model
+            const loader = new GLTFLoader();
+            loader.load(
+                'https://threejs.org/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb',
+                function (gltf) {
+                    document.getElementById('loading').style.display = 'none';
+
+                    const mesh = gltf.scene.children[0];
+                    const geometry = mesh.geometry;
+
+                    positions = geometry.attributes.position;
+                    normals = geometry.attributes.normal;
+
+                    // ウニ型は重いので間引く
+                    const skip = 1;
+                    count = Math.floor(positions.count / skip);
+
+                    for (let i = 0; i < count; i++) {
+                        randomOffsets.push({
+                            phase: Math.random() * Math.PI * 2,
+                            speed: 0.5 + Math.random() * 1.5,
+                            sizeBase: 0.3 + Math.random() * 0.7,
+                            rotSpeed: (Math.random() - 0.5) * 2,
+                            spikeCount: Math.floor(10 + Math.random() * 90),
+                            // 動きのタイプ: 0=ムクムク, 1=ボヨーン, 2=くるくる
+                            motionType: Math.floor(Math.random() * 3),
+                            bouncePhase: Math.random() * Math.PI * 2,
+                            bounceSpeed: 0.3 + Math.random() * 0.7,  // 遅くした
+                            spinAxis: Math.random() * 3,  // 回転軸のバリエーション
+                        });
+                    }
+
+                    document.getElementById('count').textContent = `Instances: ${count}`;
+
+                    // 5種類のウニジオメトリを用意
+                    // 大小の差をつける（太さ, 長さ, 本数, ディテール）
+                    // 大きいウニほど高ディテールで滑らかに
+                    const spikyGeos = [
+                        createSpikySphereGeometry(0.08, 0.6, 8, 1.0),    // 太くて長い、高ディテール
+                        createSpikySphereGeometry(0.05, 0.45, 16, 0.7), // やや太め
+                        createSpikySphereGeometry(0.035, 0.35, 35, 0.4),// 中間
+                        createSpikySphereGeometry(0.025, 0.25, 60, 0.2),// やや細め
+                        createSpikySphereGeometry(0.015, 0.18, 100, 0), // 細くて短い、低ディテール
+                    ];
+
+                    // 各インスタンスをランダムに5つのグループに振り分け
+                    // 大きいウニほど少なく、小さいウニほど多く
+                    const weights = [1, 3, 8, 15, 25];  // 重み（大きい→小さい）
+                    const totalWeight = weights.reduce((a, b) => a + b, 0);
+                    const groupCounts = [0, 0, 0, 0, 0];
+
+                    for (let i = 0; i < count; i++) {
+                        const r = Math.random() * totalWeight;
+                        let sum = 0;
+                        let geoIndex = 0;
+                        for (let g = 0; g < weights.length; g++) {
+                            sum += weights[g];
+                            if (r < sum) {
+                                geoIndex = g;
+                                break;
+                            }
+                        }
+                        meshAssignments.push({ geoIndex, localIndex: groupCounts[geoIndex] });
+                        groupCounts[geoIndex]++;
+                    }
+
+                    // 各インスタンスの発光タイミング用（グローバル配列を初期化）
+                    for (let i = 0; i < 9279; i++) {  // INSTANCE_COUNT
+                        glowTimings.push({
+                            speed: 0.5 + Math.random() * 2,
+                            offset: Math.random() * Math.PI * 2,
+                            threshold: 0.85 + Math.random() * 0.1  // 光る確率を絞る
+                        });
+                    }
+
+                    // 5色のマテリアル（ベースカラー）
+                    const matColors = [0x00ffff, 0xff0066, 0x66ff00, 0xffaa00, 0xaa00ff];
+                    const emissives = [0x001111, 0x110008, 0x081100, 0x111000, 0x100011];
+                    // 大きいウニはスムーズ、小さいウニはフラット
+                    const flatShadings = [false, false, false, true, true];
+
+                    // 各ジオメトリに対してInstancedMeshを作成
+                    for (let g = 0; g < 5; g++) {
+                        const mat = new THREE.MeshStandardMaterial({
+                            color: matColors[g],
+                            metalness: 0.5,
+                            roughness: 0.35,
+                            emissive: emissives[g],
+                            emissiveIntensity: 0,  // 初期は光らない
+                            flatShading: flatShadings[g],
+                            vertexColors: true,  // 頂点カラーでグラデーション
+                        });
+                        const mesh = new THREE.InstancedMesh(spikyGeos[g], mat, groupCounts[g]);
+                        mesh.scale.set(50, 50, 50);
+                        scene.add(mesh);
+                        instancedMeshes.push(mesh);
+                    }
+
+                    // 元の顔のワイヤーフレームを作成
+                    const wireframeGeo = new THREE.WireframeGeometry(geometry);
+                    const wireframeMat = new THREE.LineBasicMaterial({
+                        color: 0x00ffff,
+                        transparent: true,
+                        opacity: 0,
+                    });
+                    wireframeMesh = new THREE.LineSegments(wireframeGeo, wireframeMat);
+                    wireframeMesh.scale.set(50, 50, 50);
+                    scene.add(wireframeMesh);
+
+                    // 元の頂点位置を保存（爆発復帰用）
+                    wireframeOriginalPositions = wireframeMesh.geometry.attributes.position.array.slice();
+
+                    // 光の粒子を作成（上下に集中 + 散らばり、渦巻き上昇）
+                    const particleGeo = new THREE.BufferGeometry();
+                    const particlePositionsArray = new Float32Array(PARTICLE_COUNT * 3);
+                    const particleColors = new Float32Array(PARTICLE_COUNT * 3);
+
+                    // upperCenter, lowerCenter はグローバル変数を使用
+                    console.log('=== 集合点更新 ===');
+                    console.log('upper:', upperCenter);
+                    console.log('lower:', lowerCenter);
+
+                    // 各パーティクルの設定（6種類）
+                    for (let i = 0; i < PARTICLE_COUNT; i++) {
+                        const rand = Math.random();
+                        let center, radius, type;
+
+                        if (rand < 0.10) {
+                            // 10%: 上の集合点（光る）
+                            center = upperCenter;
+                            radius = 0.15;
+                            type = 'upper';
+                        } else if (rand < 0.22) {
+                            // 12%: 下の集合点（光る）
+                            center = lowerCenter;
+                            radius = 0.15;
+                            type = 'lower';
+                        } else if (rand < 0.30) {
+                            // 8%: 外周の大きなトーラスループ
+                            center = upperCenter;
+                            radius = 0.5;
+                            type = 'scatter_outer_loop';
+                        } else if (rand < 0.38) {
+                            // 8%: 上下を行き来する
+                            center = upperCenter;
+                            radius = 0.5;
+                            type = 'scatter_traveling';
+                        } else if (rand < 0.48) {
+                            // 10%: upper周りで静止して点滅
+                            center = upperCenter;
+                            radius = 2.5;
+                            type = 'scatter_static';
+                        } else if (rand < 0.56) {
+                            // 8%: upper周りで動き回る（球座標）
+                            center = upperCenter;
+                            radius = 2.5;
+                            type = 'scatter_moving_sphere';
+                        } else if (rand < 0.64) {
+                            // 8%: upper周りでトーラス
+                            center = upperCenter;
+                            radius = 2.5;
+                            type = 'scatter_moving_torus';
+                        } else if (rand < 0.74) {
+                            // 10%: lower周りで静止して点滅
+                            center = lowerCenter;
+                            radius = 2.0;
+                            type = 'scatter_static';
+                        } else if (rand < 0.86) {
+                            // 12%: lower周りで動き回る（球座標）
+                            center = lowerCenter;
+                            radius = 2.0;
+                            type = 'scatter_moving_sphere';
+                        } else {
+                            // 14%: lower周りでトーラス
+                            center = lowerCenter;
+                            radius = 2.0;
+                            type = 'scatter_moving_torus';
+                        }
+
+                        // 球状にランダム配置
+                        const theta = Math.random() * Math.PI * 2;
+                        const phi = Math.acos(2 * Math.random() - 1);
+                        const r = Math.random() * radius;
+
+                        particlePositions.push({
+                            centerX: center.x,
+                            centerY: center.y,
+                            centerZ: center.z,
+                            radius: radius,
+                            theta: theta,
+                            phi: phi,
+                            r: r,
+                            speed: 0.3 + Math.random() * 0.7,
+                            type: type,
+                            // 渦巻き上昇用
+                            spiralPhase: Math.random() * Math.PI * 2,
+                            spiralRadius: 0.01 + Math.random() * 0.02,  // もっと小さく中心に集める
+                            riseSpeed: 0.1 + Math.random() * 0.15,
+                            riseOffset: Math.random(),  // 上昇タイミングをずらす
+                            particleSize: 0.5 + Math.random() * 1.5,  // 0.5〜2.0倍のランダムサイズ
+                            // scatter用の速度
+                            velocityX: (Math.random() - 0.5) * 0.02,
+                            velocityY: (Math.random() - 0.5) * 0.02,
+                            velocityZ: (Math.random() - 0.5) * 0.02,
+                            // 煌めき用
+                            twinkleSpeed: 2 + Math.random() * 5,  // 煌めきの速さ（ランダム）
+                            twinkleOffset: Math.random() * Math.PI * 2,  // 煌めきのタイミングをずらす
+                            // トーラス用パラメータ
+                            torusU: Math.random() * Math.PI * 2,  // 大きな円周上の角度
+                            torusV: Math.random() * Math.PI * 2,  // 小さな円周上の角度
+                            torusSpeedU: 0.3 + Math.random() * 0.4,  // 大きな円の回転速度
+                            torusSpeedV: 0.8 + Math.random() * 0.6,  // 小さな円の回転速度
+                            // 上下移動用
+                            travelProgress: Math.random(),  // 0〜1で上下の位置
+                            travelSpeed: 0.1 + Math.random() * 0.2,  // 移動速度
+                            // スピード倍率
+                            speedMultiplier: 0.3 + Math.random() * 1.7,  // 0.3〜2.0倍のランダムスピード
+                            // 外周トーラス用
+                            outerLoopPhase: Math.random() * Math.PI * 2,  // 開始位置をランダムに
+                            outerLoopSpeed: 0.2 + Math.random() * 0.3,    // 回転速度
+                            travelDirection: 1,  // 1=下へ、-1=上へ
+                            phase: Math.random() * Math.PI * 2,  // 螺旋用位相
+                        });
+
+                        const x = center.x + r * Math.sin(phi) * Math.cos(theta);
+                        const y = center.y + r * Math.sin(phi) * Math.sin(theta);
+                        const z = center.z + r * Math.cos(phi);
+
+                        particlePositionsArray[i * 3] = x;
+                        particlePositionsArray[i * 3 + 1] = y;
+                        particlePositionsArray[i * 3 + 2] = z;
+
+                        // 色：上系は青（シアン）、下系は赤（マゼンタ/ピンク）
+                        if (type === 'upper' || (type.startsWith('scatter') && center === upperCenter)) {
+                            // 上系：青～シアン
+                            particleColors[i * 3] = 0.2 + Math.random() * 0.2;      // R: 低め
+                            particleColors[i * 3 + 1] = 0.6 + Math.random() * 0.4;  // G: 中〜高
+                            particleColors[i * 3 + 2] = 0.9 + Math.random() * 0.1;  // B: 高め
+                        } else {
+                            // 下系：赤～マゼンタ
+                            particleColors[i * 3] = 0.9 + Math.random() * 0.1;      // R: 高め
+                            particleColors[i * 3 + 1] = 0.2 + Math.random() * 0.3;  // G: 低め
+                            particleColors[i * 3 + 2] = 0.5 + Math.random() * 0.4;  // B: 中
+                        }
+                    }
+
+                    particleGeo.setAttribute('position', new THREE.BufferAttribute(particlePositionsArray, 3));
+                    particleGeo.setAttribute('color', new THREE.BufferAttribute(particleColors, 3));
+
+                    // デバッグ: パーティクル分布を確認
+                    let upperCount = 0, lowerCount = 0, scatterCount = 0;
+                    particlePositions.forEach(p => {
+                        if (p.type === 'upper') upperCount++;
+                        else if (p.type === 'lower') lowerCount++;
+                        else scatterCount++;
+                    });
+                    console.log('=== パーティクル分布 ===');
+                    console.log('upper:', upperCount, '/ lower:', lowerCount, '/ scatter:', scatterCount);
+                    console.log('合計:', upperCount + lowerCount + scatterCount);
+
+                    // グロー効果のあるシェーダーマテリアル
+                    const particleMat = new THREE.ShaderMaterial({
+                        uniforms: {
+                            time: { value: 0 },
+                            pointSize: { value: 8.0 },
+                        },
+                        vertexShader: `
+                            attribute vec3 color;
+                            varying vec3 vColor;
+                            varying float vDistFactor;
+                            uniform float time;
+                            uniform float pointSize;
+
+                            void main() {
+                                vColor = color;
+                                vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+
+                                // 体の中心からの距離を計算
+                                float distFromCenter = length(position.xy);
+
+                                // 距離に応じてサイズを調整（近いと1.0、遠いと0.15）
+                                float sizeFactor = 1.0 - smoothstep(0.0, 150.0, distFromCenter) * 0.85;
+                                vDistFactor = sizeFactor;
+
+                                gl_PointSize = pointSize * sizeFactor * (300.0 / -mvPosition.z);
+                                gl_Position = projectionMatrix * mvPosition;
+                            }
+                        `,
+                        fragmentShader: `
+                            varying vec3 vColor;
+                            varying float vDistFactor;
+                            uniform float time;
+
+                            void main() {
+                                float dist = length(gl_PointCoord - vec2(0.5));
+                                if (dist > 0.5) discard;
+
+                                float glow = 1.0 - dist * 2.0;
+                                glow = pow(glow, 1.5);
+
+                                float pulse = 0.5 + 0.2 * sin(time * 1.5);
+
+                                // 遠い粒子はより明るく光らせる（小さいけど目立つ）
+                                float brightness = 4.0 + (1.0 - vDistFactor) * 4.0;  // 近い:4.0、遠い:8.0
+
+                                vec3 finalColor = vColor * glow * pulse * brightness;
+                                float alpha = glow * (0.6 + (1.0 - vDistFactor) * 0.4);  // 遠いほど透明度維持
+
+                                gl_FragColor = vec4(finalColor, alpha);
+                            }
+                        `,
+                        transparent: true,
+                        blending: THREE.AdditiveBlending,
+                        depthWrite: false,
+                    });
+
+                    particles = new THREE.Points(particleGeo, particleMat);
+                    particles.scale.set(50, 50, 50);
+
+                    // 頭全体をまとめるグループを作成
+                    headGroup = new THREE.Group();
+                    scene.add(headGroup);
+
+                    // ワイヤーフレームをグループに移動
+                    scene.remove(wireframeMesh);
+                    headGroup.add(wireframeMesh);
+
+                    // 全てのInstancedMeshをグループに移動
+                    for (let g = 0; g < instancedMeshes.length; g++) {
+                        scene.remove(instancedMeshes[g]);
+                        headGroup.add(instancedMeshes[g]);
+                    }
+
+                    // パーティクルもグループに追加
+                    headGroup.add(particles);
+
+                    // グロー球体を作成する関数
+                    function createGlowSphere(color, position) {
+                        const glowGeo = new THREE.SphereGeometry(0.06, 32, 32);  // パーティクルと同じスケール
+                        const glowMat = new THREE.MeshBasicMaterial({
+                            color: color,
+                            transparent: true,
+                            opacity: 0.4,
+                            blending: THREE.AdditiveBlending
+                        });
+                        const glow = new THREE.Mesh(glowGeo, glowMat);
+                        glow.position.copy(position);
+                        glow.scale.set(50, 50, 50);  // パーティクルと同じスケール
+                        return glow;
+                    }
+
+                    // 上の集合点（シアン）
+                    const upperGlowPos = new THREE.Vector3(upperCenter.x * 50, upperCenter.y * 50, upperCenter.z * 50);
+                    const upperGlow = createGlowSphere(0x00ffff, upperGlowPos);
+                    headGroup.add(upperGlow);
+
+                    // 下の集合点（マゼンタ）
+                    const lowerGlowPos = new THREE.Vector3(lowerCenter.x * 50, lowerCenter.y * 50, lowerCenter.z * 50);
+                    const lowerGlow = createGlowSphere(0xff00ff, lowerGlowPos);
+                    headGroup.add(lowerGlow);
+
+                    // 集合点のライト（位置は50倍）
+                    const upperLight = new THREE.PointLight(0x00ffff, 800, 150);
+                    upperLight.position.set(upperCenter.x * 50, upperCenter.y * 50, upperCenter.z * 50);
+                    headGroup.add(upperLight);
+
+                    const lowerLight = new THREE.PointLight(0xff00ff, 800, 150);
+                    lowerLight.position.set(lowerCenter.x * 50, lowerCenter.y * 50, lowerCenter.z * 50);
+                    headGroup.add(lowerLight);
+
+                    // グループの回転中心を首に設定（スケール50を考慮）
+                    headGroup.position.y = -25;  // 首の位置を原点に
+
+                    updateInstances(0);
+                },
+                function (xhr) {
+                    const percent = Math.round((xhr.loaded / xhr.total) * 100);
+                    document.getElementById('loading').textContent = `Loading... ${percent}%`;
+                },
+                function (error) {
+                    console.error('Error loading model:', error);
+                    document.getElementById('loading').textContent = 'Error loading model';
+                }
+            );
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function noise3D(x, y, z) {
+            return Math.sin(x * 1.5) * Math.cos(y * 1.5) * Math.sin(z * 1.5) +
+                Math.sin(x * 3.1 + y * 2.3) * 0.5 +
+                Math.cos(y * 2.7 + z * 1.9) * 0.3 +
+                Math.sin(z * 2.1 + x * 1.7) * 0.2;
+        }
+
+        function updateInstances(time) {
+            if (instancedMeshes.length === 0 || !positions) return;
+
+            const skip = 1;
+
+            const globalThreshold =
+                Math.sin(time * 0.3) * 0.25 +
+                Math.sin(time * 0.7 + 1.5) * 0.15 +
+                Math.sin(time * 0.13) * 0.1;
+
+            for (let i = 0; i < count; i++) {
+                const idx = i * skip;
+                const px = positions.getX(idx);
+                const py = positions.getY(idx);
+                const pz = positions.getZ(idx);
+                const nx = normals.getX(idx);
+                const ny = normals.getY(idx);
+                const nz = normals.getZ(idx);
+                const rand = randomOffsets[i];
+                const assignment = meshAssignments[i];
+
+                const densityNoise = noise3D(
+                    px * 0.8 + time * 0.15,
+                    py * 0.8 + time * 0.1,
+                    pz * 0.8 - time * 0.12
+                );
+
+                const visible = densityNoise > globalThreshold;
+
+                const noiseVal = noise3D(px * 2 + time * 0.4, py * 2 + time * 0.3, pz * 2 + time * 0.35);
+                const displacement = 0.015 + noiseVal * 0.02;
+
+                dummy.position.set(
+                    px + nx * displacement,
+                    py + ny * displacement,
+                    pz + nz * displacement
+                );
+
+                // 爆発効果（ウニ）
+                const explodeFactor = getExplodeFactor();
+                if (explodeFactor > 0) {
+                    // 中心から外へ広がる方向
+                    const dirX = dummy.position.x;
+                    const dirY = dummy.position.y;
+                    const dirZ = dummy.position.z;
+                    const dist = Math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
+                    if (dist > 0) {
+                        dummy.position.x += (dirX / dist) * explodeFactor * 50;
+                        dummy.position.y += (dirY / dist) * explodeFactor * 50;
+                        dummy.position.z += (dirZ / dist) * explodeFactor * 50;
+                    }
+                }
+
+                let scale;
+                let scaleX = 1, scaleY = 1, scaleZ = 1;
+                const t = time * rand.bounceSpeed + rand.bouncePhase;
+
+                if (visible) {
+
+                    if (rand.motionType === 0) {
+                        // ムクムク: ゆっくり膨らんで縮む
+                        const mukumuku = Math.sin(t * 0.3) * 0.5 + 0.5;  // 0〜1
+                        const grow = Math.pow(mukumuku, 2);  // イージング
+                        scale = rand.sizeBase * (0.3 + grow * 1.5);
+                    } else if (rand.motionType === 1) {
+                        // ボヨーン: 弾むような動き
+                        const bounce = Math.abs(Math.sin(t * 0.8));
+                        const squash = Math.sin(t * 1.6) * 0.3;
+                        scale = rand.sizeBase * (0.5 + bounce * 1.2);
+                        // 縦に伸びて横に縮む
+                        scaleY = 1 + squash;
+                        scaleX = 1 - squash * 0.5;
+                        scaleZ = 1 - squash * 0.5;
+                    } else {
+                        // くるくる: サイズも波打ちながら
+                        const wave = Math.sin(t * 1.2) * 0.4;
+                        scale = rand.sizeBase * (0.7 + wave);
+                    }
+                    scale = Math.max(0.1, scale);
+                } else {
+                    scale = 0;
+                }
+
+                // 目と口の領域を定義（Y座標で判定）
+                const eyeY = 0.05;      // 目の高さ
+                const eyeRange = 0.08;  // 目の範囲
+                const faceEyeMouthY = -0.35;   // 口の高さ
+                const faceMouthRange = 0.12; // 口の範囲
+
+                // 目の領域チェック
+                const isNearEye = Math.abs(py - eyeY) < eyeRange && Math.abs(px) < 0.15;
+
+                // 口の領域チェック
+                const isNearMouth = Math.abs(py - faceEyeMouthY) < faceMouthRange && Math.abs(px) < 0.1;
+
+                // 目や口の近くならスケールを0に
+                if (isNearEye || isNearMouth) {
+                    scale = 0;
+                }
+
+                dummy.scale.set(scale * scaleX, scale * scaleY, scale * scaleZ);
+
+                // 回転も動きのタイプで変える
+                let rotX, rotY, rotZ;
+
+                if (rand.motionType === 2) {
+                    // くるくる: スピン（遅めに）
+                    const spinSpeed = 0.8 + rand.spinAxis * 0.3;
+                    rotX = time * spinSpeed * (rand.spinAxis < 1 ? 1 : 0.2);
+                    rotY = time * spinSpeed * (rand.spinAxis >= 1 && rand.spinAxis < 2 ? 1 : 0.2);
+                    rotZ = time * spinSpeed * (rand.spinAxis >= 2 ? 1 : 0.2);
+                } else if (rand.motionType === 1) {
+                    // ボヨーン: 弾むときに少し回転
+                    rotX = Math.sin(t) * 0.4;
+                    rotY = time * rand.rotSpeed * 0.15;
+                    rotZ = Math.cos(t) * 0.4;
+                } else {
+                    // ムクムク: ゆったり回転
+                    rotX = time * rand.rotSpeed * 0.1;
+                    rotY = time * rand.rotSpeed * 0.15;
+                    rotZ = Math.sin(t * 0.3) * 0.2;
+                }
+                dummy.rotation.set(rotX, rotY, rotZ);
+
+                dummy.updateMatrix();
+                instancedMeshes[assignment.geoIndex].setMatrixAt(assignment.localIndex, dummy.matrix);
+            }
+
+            for (let g = 0; g < instancedMeshes.length; g++) {
+                instancedMeshes[g].instanceMatrix.needsUpdate = true;
+            }
+
+            // スキーム切り替えのタイミング計算
+            const totalCycle = SCHEME_DURATION + TRANSITION_DURATION;
+            const cycleTime = time % (totalCycle * colorSchemes.length);
+            const rawIndex = Math.floor(cycleTime / totalCycle);
+            const timeInCycle = cycleTime - rawIndex * totalCycle;
+
+            currentSchemeIndex = rawIndex % colorSchemes.length;
+            const nextSchemeIndex = (currentSchemeIndex + 1) % colorSchemes.length;
+
+            // トランジション進行度
+            if (timeInCycle > SCHEME_DURATION) {
+                schemeTransition = (timeInCycle - SCHEME_DURATION) / TRANSITION_DURATION;
+            } else {
+                schemeTransition = 0;
+            }
+
+            const currentScheme = colorSchemes[currentSchemeIndex];
+            const nextScheme = colorSchemes[nextSchemeIndex];
+
+            // パーティクル色をカラースキームに連動（Y座標に基づくグラデーション）
+            if (currentSchemeIndex !== lastSchemeIndex && particles) {
+                lastSchemeIndex = currentSchemeIndex;
+
+                // 上下の色相を取得
+                const upperHue = currentScheme.baseHues[0];
+                const lowerHue = currentScheme.baseHues[1];
+
+                // 色相の差が大きい方向を選ぶ（0.5以上離れていたら逆方向に補間）
+                let hueDiff = lowerHue - upperHue;
+                if (Math.abs(hueDiff) > 0.5) {
+                    hueDiff = hueDiff > 0 ? hueDiff - 1 : hueDiff + 1;
+                }
+
+                const particleColors = particles.geometry.attributes.color.array;
+                for (let i = 0; i < particlePositions.length; i++) {
+                    const p = particlePositions[i];
+
+                    // Y座標を0〜1に正規化（upper=0, lower=1）
+                    // upperCenter.y = 2.3, lowerCenter.y = -3.5
+                    const t = Math.max(0, Math.min(1, (2.3 - p.centerY) / (2.3 - (-3.5))));
+
+                    // グラデーションで色相を補間
+                    let hue = upperHue + hueDiff * t;
+                    if (hue < 0) hue += 1;
+                    if (hue > 1) hue -= 1;
+
+                    // 少しランダム性を加える
+                    hue += (Math.random() - 0.5) * 0.05;
+                    if (hue < 0) hue += 1;
+                    if (hue > 1) hue -= 1;
+
+                    const saturation = 0.7 + Math.random() * 0.3;
+                    const lightness = 0.5 + Math.random() * 0.2;
+
+                    const color = new THREE.Color();
+                    color.setHSL(hue, saturation, lightness);
+                    particleColors[i * 3] = color.r;
+                    particleColors[i * 3 + 1] = color.g;
+                    particleColors[i * 3 + 2] = color.b;
+                }
+                particles.geometry.attributes.color.needsUpdate = true;
+            }
+
+            // 各メッシュの色を更新
+            for (let g = 0; g < instancedMeshes.length; g++) {
+                const mat = instancedMeshes[g].material;
+
+                const hue1 = currentScheme.baseHues[g];
+                const hue2 = nextScheme.baseHues[g];
+
+                // 色相の最短距離でブレンド
+                let hueDiff = hue2 - hue1;
+                if (hueDiff > 0.5) hueDiff -= 1;
+                if (hueDiff < -0.5) hueDiff += 1;
+                const hue = (hue1 + hueDiff * schemeTransition + 1) % 1;
+
+                const saturation = 0.75;
+                const lightness = 0.45;
+
+                mat.color.setHSL(hue, saturation, lightness);
+                mat.emissive.setHSL(hue, saturation * 0.3, lightness * 0.08);
+            }
+
+            // ウニをランダムに光らせる（インスタンスごとの発光タイミング）
+            // 暗いテーマかどうか判定
+            const darkThemes = ['midnight', 'twilight', 'deepsea'];
+            const isDarkTheme = darkThemes.includes(currentScheme.name);
+
+            // emissiveIntensityの最大値をテーマで変える
+            const maxEmissive = isDarkTheme ? 0.2 : 0.4;
+
+            for (let g = 0; g < instancedMeshes.length; g++) {
+                const mat = instancedMeshes[g].material;
+                let maxGlow = 0;
+                const baseIdx = g * Math.floor(9279 / 5);
+                for (let i = 0; i < 20; i++) {
+                    const idx = baseIdx + i * 10;
+                    if (idx < glowTimings.length) {
+                        const gt = glowTimings[idx];
+                        const glow = Math.sin(time * gt.speed + gt.offset);
+                        if (glow > gt.threshold) {
+                            maxGlow = Math.max(maxGlow, (glow - gt.threshold) * 5);
+                        }
+                    }
+                }
+                mat.emissiveIntensity = Math.min(maxGlow, maxEmissive);
+            }
+
+            // ライトの色も切り替え
+            for (let i = 0; i < movingLights.length; i++) {
+                const light = movingLights[i].light;
+                const color1 = new THREE.Color(currentScheme.lightColors[i] || currentScheme.lightColors[0]);
+                const color2 = new THREE.Color(nextScheme.lightColors[i] || nextScheme.lightColors[0]);
+                light.color.lerpColors(color1, color2, schemeTransition);
+            }
+
+            // 現在のスキーム名を表示
+            document.getElementById('scheme').textContent = `Theme: ${currentScheme.name}`;
+
+            // ライトを動かす（それぞれ異なる軌道で周回）
+            for (let i = 0; i < movingLights.length; i++) {
+                const ml = movingLights[i];
+                const angle = time * ml.speed + ml.phase;
+                const tiltAngle = time * ml.speed * 0.3 + ml.tilt * Math.PI;
+
+                // 傾いた円軌道
+                const x = Math.cos(angle) * ml.radius;
+                const y = Math.sin(angle) * Math.sin(tiltAngle) * ml.radius * 0.7;
+                const z = Math.sin(angle) * Math.cos(tiltAngle) * ml.radius;
+
+                ml.light.position.set(x, y, z);
+            }
+
+            // 人間フレームのアニメーション（グループ全体を回転）
+            if (headGroup) {
+                // 定期的に固定（12秒周期で2秒間固定）
+                const cycleTime = time % 12;
+                const isFixed = cycleTime > 10;
+
+                let waveStrength;
+                if (isFixed) {
+                    waveStrength = 0;
+                } else if (cycleTime < 1) {
+                    waveStrength = cycleTime;
+                } else if (cycleTime > 9) {
+                    waveStrength = 10 - cycleTime;
+                } else {
+                    waveStrength = 1;
+                }
+
+                // うなづき（X軸回転 = 上下）
+                const nodAngle = Math.sin(time * 0.6) * 0.15 * waveStrength;
+
+                // 横を向く（Y軸回転 = 左右）
+                const turnAngle = Math.sin(time * 0.4) * 0.2 * waveStrength;
+
+                // 首をかしげる（Z軸回転 = 傾き）
+                const tiltAngle = Math.sin(time * 0.35) * 0.1 * waveStrength;
+
+                // グループ全体を回転（ウニも一緒に動く）
+                headGroup.rotation.x = nodAngle;
+                headGroup.rotation.y = turnAngle;
+                headGroup.rotation.z = tiltAngle;
+            }
+
+            // ワイヤーフレームのフェードと色は個別に
+            if (wireframeMesh) {
+                const fadeProgress = (Math.sin(time * 0.25) + 1) / 2;
+                wireframeMesh.material.opacity = 0.3 + fadeProgress * 0.5;
+
+                const currentScheme = colorSchemes[currentSchemeIndex];
+                wireframeMesh.material.color.setHex(currentScheme.lightColors[0]);
+            }
+
+            // 光の粒子アニメーション（渦巻き上昇）
+            if (particles) {
+                const positions = particles.geometry.attributes.position.array;
+
+                // シェーダーのtime更新
+                particles.material.uniforms.time.value = time;
+
+                // パーティクルサイズを脈動
+                particles.material.uniforms.pointSize.value = 18.0 + Math.sin(time * 2) * 5;
+
+                // デバッグ: 最初の1回だけログ出力
+                if (!particles.debugLogged) {
+                    console.log('=== アニメーションループ デバッグ ===');
+                    console.log('upperCenter (グローバル):', upperCenter);
+                    console.log('lowerCenter (グローバル):', lowerCenter);
+                    // 最初のupperとlowerパーティクルを確認
+                    const firstUpper = particlePositions.find(p => p.type === 'upper');
+                    const firstLower = particlePositions.find(p => p.type === 'lower');
+                    console.log('firstUpper stored center:', firstUpper ? { x: firstUpper.centerX, y: firstUpper.centerY, z: firstUpper.centerZ } : 'なし');
+                    console.log('firstLower stored center:', firstLower ? { x: firstLower.centerX, y: firstLower.centerY, z: firstLower.centerZ } : 'なし');
+                    particles.debugLogged = true;
+                }
+
+                for (let i = 0; i < PARTICLE_COUNT; i++) {
+                    const p = particlePositions[i];
+
+                    // typeに応じて現在のcenterを取得（グローバル変数を動的参照）
+                    let currentCenter;
+                    if (p.type === 'upper') {
+                        currentCenter = upperCenter;
+                    } else if (p.type === 'lower') {
+                        currentCenter = lowerCenter;
+                    } else {
+                        currentCenter = { x: p.centerX, y: p.centerY, z: p.centerZ };
+                    }
+
+                    // 渦巻き回転
+                    p.spiralPhase += 0.03 * p.speed * p.speedMultiplier;
+
+                    // 上昇（ループ）
+                    const riseTime = (time * p.riseSpeed + p.riseOffset) % 1;
+
+                    let x, y, z;
+
+                    if (p.type === 'scatter_static') {
+                        // 静止して点滅（現在の動作を維持）
+                        let currentX = positions[i * 3] / 50;
+                        let currentY = positions[i * 3 + 1] / 50;
+                        let currentZ = positions[i * 3 + 2] / 50;
+
+                        if (Math.abs(currentX) < 0.001 && Math.abs(currentY) < 0.001 && Math.abs(currentZ) < 0.001) {
+                            currentX = p.centerX + p.r * Math.sin(p.phi) * Math.cos(p.theta);
+                            currentY = p.centerY + p.r * Math.sin(p.phi) * Math.sin(p.theta);
+                            currentZ = p.centerZ + p.r * Math.cos(p.phi);
+                        }
+
+                        x = currentX;
+                        y = currentY;
+                        z = currentZ;
+
+                    } else if (p.type === 'scatter_outer_loop') {
+                        // 大きな横向きトーラス（人間の高さを超える）
+                        // 速度をゆっくりに
+                        p.torusU += p.outerLoopSpeed * 0.005 * p.speedMultiplier;
+                        p.torusV += p.outerLoopSpeed * 0.008 * p.speedMultiplier;
+
+                        // ふっくらドーナツ型トーラス
+                        const R = 6.0;   // 大きな半径（内側を人間に近づける）
+                        const r = 3.5;   // 管を太く（ふっくら）
+                        // 内円 = R - r = 2.5（人間に近い）、外円 = R + r = 9.5（適度に広がる）
+
+                        // 横向きトーラス：大きな円がXZ平面（左右・前後に広がる）
+                        const torusX = (R + r * Math.cos(p.torusV)) * Math.cos(p.torusU);  // 左右
+                        const torusZ = (R + r * Math.cos(p.torusV)) * Math.sin(p.torusU);  // 前後
+                        const torusY = r * Math.sin(p.torusV);  // 管の厚み（上下）
+
+                        // UpperとLowerの中間を中心に配置
+                        const centerY = (upperCenter.y + lowerCenter.y) / 2;
+
+                        x = upperCenter.x + torusX;
+                        y = centerY + torusY;
+                        z = upperCenter.z + torusZ;
+
+                        // Upper通過点（前方、torusU ≈ π/2）とLower通過点（後方、torusU ≈ 3π/2）で収束
+                        const normalizedU = ((p.torusU % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+
+                        // Upper通過点（torusU ≈ π/2、前方）
+                        if (Math.abs(normalizedU - Math.PI/2) < 0.3) {
+                            const t = 1 - Math.abs(normalizedU - Math.PI/2) / 0.3;
+                            x = x * (1 - t) + upperCenter.x * t;
+                            y = y * (1 - t) + upperCenter.y * t;
+                            z = z * (1 - t) + upperCenter.z * t;
+                        }
+                        // Lower通過点（torusU ≈ 3π/2、後方）
+                        if (Math.abs(normalizedU - 3*Math.PI/2) < 0.3) {
+                            const t = 1 - Math.abs(normalizedU - 3*Math.PI/2) / 0.3;
+                            x = x * (1 - t) + lowerCenter.x * t;
+                            y = y * (1 - t) + lowerCenter.y * t;
+                            z = z * (1 - t) + lowerCenter.z * t;
+                        }
+
+                    } else if (p.type === 'scatter_traveling') {
+                        // 上下を行き来する
+                        p.travelProgress += p.travelSpeed * 0.01 * p.travelDirection * p.speedMultiplier;
+
+                        // 端に達したら反転
+                        if (p.travelProgress >= 1.0) {
+                            p.travelProgress = 1.0;
+                            p.travelDirection = -1;
+                        } else if (p.travelProgress <= 0.0) {
+                            p.travelProgress = 0.0;
+                            p.travelDirection = 1;
+                        }
+
+                        // upperCenterとlowerCenterの間を補間
+                        const t = p.travelProgress;
+                        const baseX = upperCenter.x * (1 - t) + lowerCenter.x * t;
+                        const baseY = upperCenter.y * (1 - t) + lowerCenter.y * t;
+                        let baseZ = upperCenter.z * (1 - t) + lowerCenter.z * t;
+
+                        // 螺旋状に移動
+                        const spiralAngle = time * p.speed + p.phase;
+
+                        // narrowestPointで細く、端（上下の集合点）で太く
+                        const narrowestPoint = 0.4;  // Y=0の位置
+
+                        // 中間点でZ=0に補正
+                        const distFromNarrowest = Math.abs(t - narrowestPoint);
+                        const zCorrection = 0.228 * Math.max(0, 1 - distFromNarrowest * 5);  // 中間付近でZ=0に
+                        baseZ -= zCorrection;
+
+                        // 中間で太く、端（上下の集合点）で細く
+                        const spiralRadius = 0.5 - distFromNarrowest / Math.max(narrowestPoint, 1 - narrowestPoint) * 0.45;
+
+                        x = baseX + Math.cos(spiralAngle) * spiralRadius;
+                        y = baseY;
+                        z = baseZ + Math.sin(spiralAngle) * spiralRadius;
+
+                    } else if (p.type === 'scatter_moving_sphere') {
+                        // 従来の球座標で動く
+                        p.theta += p.velocityX * 10 * p.speedMultiplier;
+                        p.phi += p.velocityY * 5 * p.speedMultiplier;
+
+                        const dynamicR = p.r * (0.8 + 0.4 * Math.sin(time * p.speed + i));
+
+                        x = p.centerX + dynamicR * Math.sin(p.phi) * Math.cos(p.theta);
+                        y = p.centerY + dynamicR * Math.sin(p.phi) * Math.sin(p.theta);
+                        z = p.centerZ + dynamicR * Math.cos(p.phi);
+
+                        // 境界チェック
+                        const boundX = 1.5, boundY = 3.5, boundZ = 1.5;
+                        const ellipsoidDist = (x * x) / (boundX * boundX) + (y * y) / (boundY * boundY) + (z * z) / (boundZ * boundZ);
+                        if (ellipsoidDist > 1.0) {
+                            p.velocityX *= -1;
+                            p.velocityY *= -1;
+                        }
+
+                    } else if (p.type === 'scatter_moving_torus') {
+                        // トーラスの流れ（横向き、直径半分）
+                        p.torusU += p.torusSpeedU * 0.02 * p.speedMultiplier;
+                        p.torusV += p.torusSpeedV * 0.02 * p.speedMultiplier;
+
+                        // トーラスのパラメータ（半分のサイズ）
+                        const R = 0.75;  // 大きな半径（1.5 → 0.75）
+                        const r = 0.3;   // 小さな半径（0.6 → 0.3）
+
+                        // 横向きトーラス座標
+                        const torusX = (R + r * Math.cos(p.torusV)) * Math.cos(p.torusU);
+                        const torusY = r * Math.sin(p.torusV);
+                        const torusZ = (R + r * Math.cos(p.torusV)) * Math.sin(p.torusU);
+
+                        x = p.centerX + torusX;
+                        y = p.centerY + torusY;
+                        z = p.centerZ + torusZ;
+
+                    } else {
+                        // 集合点は渦巻きながら上昇
+                        const spiralX = Math.cos(p.spiralPhase * p.speedMultiplier) * p.spiralRadius;
+                        const spiralZ = Math.sin(p.spiralPhase * p.speedMultiplier) * p.spiralRadius;
+
+                        // 上昇量（下から上へループ）
+                        const riseAmount = riseTime * 0.1 - 0.05;  // もっと小さく
+
+                        // 集合点の周りで渦巻きながら上昇
+                        const pulseR = p.r * (0.6 + 0.4 * Math.sin(time * 2 + i * 0.5));
+
+                        x = currentCenter.x + spiralX + pulseR * Math.sin(p.phi) * Math.cos(p.theta);
+                        y = currentCenter.y + riseAmount + pulseR * Math.sin(p.phi) * Math.sin(p.theta);
+                        z = currentCenter.z + spiralZ + pulseR * Math.cos(p.phi);
+
+                        // thetaも回転させる
+                        p.theta += 0.015 * p.speed;
+                    }
+
+                    // 爆発効果（パーティクル）
+                    const explodeFactor = getExplodeFactor();
+                    if (explodeFactor > 0) {
+                        const dirX = x;
+                        const dirY = y;
+                        const dirZ = z;
+                        const dist = Math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ) || 1;
+                        x += (dirX / dist) * explodeFactor * 3;
+                        y += (dirY / dist) * explodeFactor * 3;
+                        z += (dirZ / dist) * explodeFactor * 3;
+                    }
+
+                    positions[i * 3] = x;
+                    positions[i * 3 + 1] = y;
+                    positions[i * 3 + 2] = z;
+                }
+
+                particles.geometry.attributes.position.needsUpdate = true;
+            }
+
+            // ウニは常に通常表示（ワイヤーフレーム化しない）
+            for (let g = 0; g < instancedMeshes.length; g++) {
+                instancedMeshes[g].material.wireframe = false;
+                instancedMeshes[g].material.opacity = 1.0;
+                instancedMeshes[g].material.transparent = false;
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            const time = performance.now() * 0.001;
+
+            updateInstances(time);
+
+            // ワイヤーフレームの爆発（頂点を散らばらせる）
+            const explodeFactor = getExplodeFactor();
+            if (wireframeMesh && wireframeOriginalPositions) {
+                const positions = wireframeMesh.geometry.attributes.position.array;
+                const vertexCount = positions.length / 3;
+
+                for (let i = 0; i < vertexCount; i++) {
+                    const ox = wireframeOriginalPositions[i * 3];
+                    const oy = wireframeOriginalPositions[i * 3 + 1];
+                    const oz = wireframeOriginalPositions[i * 3 + 2];
+
+                    // 中心からの方向
+                    const dist = Math.sqrt(ox * ox + oy * oy + oz * oz) || 1;
+                    const dirX = ox / dist;
+                    const dirY = oy / dist;
+                    const dirZ = oz / dist;
+
+                    // 爆発時に外側へ + 頂点ごとに微妙に違う散らばり
+                    const scatter = explodeFactor * (0.8 + Math.sin(i * 0.1) * 0.4);
+                    positions[i * 3] = ox + dirX * scatter * 2;
+                    positions[i * 3 + 1] = oy + dirY * scatter * 2;
+                    positions[i * 3 + 2] = oz + dirZ * scatter * 2;
+                }
+
+                wireframeMesh.geometry.attributes.position.needsUpdate = true;
+            }
+
+            controls.update();
+            composer.render();
+        }
+    </script>
+</body>
+
+</html>

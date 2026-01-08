@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Instanced Mesh Head Demo v3 - Spiky Spheres</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #0a0a0f;
+            overflow: hidden;
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+        }
+
+        #info {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 14px;
+            z-index: 100;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 18px;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="loading">Loading model...</div>
+    <div id="info">
+        <p>Lee Perry Smith + Spiky Spheres</p>
+        <p id="count"></p>
+    </div>
+
+    <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.172.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.172.0/examples/jsm/"
+      }
+    }
+  </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        let scene, renderer, camera, controls;
+        let instancedMeshes = [];  // 5種類のInstancedMesh
+        let positions, normals, count;
+        let randomOffsets = [];
+        let meshAssignments = [];  // 各インスタンスがどのメッシュに属するか
+        const dummy = new THREE.Object3D();
+
+        // 色変化用のベース色相（0〜1）
+        const baseHues = [0.5, 0.95, 0.3, 0.1, 0.75];  // シアン、ピンク、緑、オレンジ、紫
+
+        // 動くライト用
+        let movingLights = [];
+
+        // ===== 有機的なウニ型ジオメトリを作る関数 =====
+        // トゲをセグメント化して曲げる
+        function createSpikySphereGeometry(baseWidth, spikeLength, spikeCount, detail = 1) {
+            const vertices = [];
+            const colors = [];   // 頂点カラー
+            const indices = [];
+            // detailに応じてセグメント数と辺数を調整（大きいほど滑らか）
+            const segments = Math.floor(6 + detail * 6);   // 6〜12
+            const sides = Math.floor(5 + detail * 4);      // 5〜9
+
+            // 疑似乱数生成（シード付き）
+            function seededRandom(seed) {
+                const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+                return x - Math.floor(x);
+            }
+
+            // 球面上に均等に点を配置（フィボナッチ球）
+            const points = [];
+            const goldenRatio = (1 + Math.sqrt(5)) / 2;
+
+            for (let i = 0; i < spikeCount; i++) {
+                const theta = 2 * Math.PI * i / goldenRatio;
+                const phi = Math.acos(1 - 2 * (i + 0.5) / spikeCount);
+
+                const x = Math.sin(phi) * Math.cos(theta);
+                const y = Math.sin(phi) * Math.sin(theta);
+                const z = Math.cos(phi);
+
+                points.push({ x, y, z });
+            }
+
+            let vertexIndex = 0;
+
+            for (let i = 0; i < points.length; i++) {
+                const p = points[i];
+                const seed = i * 137.5;
+
+                // トゲごとに色相をランダムにずらす（大きくバリエーションをつける）
+                const hueShift = seededRandom(seed + 10) * 2.0 - 1.0;  // -1.0〜+1.0（色相が大きく変わる）
+                const satShift = seededRandom(seed + 11) * 0.5;  // 0〜0.5
+
+                // HSL → RGB 変換関数
+                const hslToRgb = (h, s, l) => {
+                    let r, g, b;
+                    if (s === 0) {
+                        r = g = b = l;
+                    } else {
+                        const hue2rgb = (p, q, t) => {
+                            if (t < 0) t += 1;
+                            if (t > 1) t -= 1;
+                            if (t < 1 / 6) return p + (q - p) * 6 * t;
+                            if (t < 1 / 2) return q;
+                            if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+                            return p;
+                        };
+                        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+                        const p = 2 * l - q;
+                        r = hue2rgb(p, q, h + 1 / 3);
+                        g = hue2rgb(p, q, h);
+                        b = hue2rgb(p, q, h - 1 / 3);
+                    }
+                    return { r, g, b };
+                };
+
+                // 法線に垂直なベクトルを2つ求める
+                let perpX = 0, perpY = 1, perpZ = 0;
+                if (Math.abs(p.y) > 0.9) {
+                    perpX = 1; perpY = 0; perpZ = 0;
+                }
+
+                // 外積で垂直ベクトル1
+                let c1x = p.y * perpZ - p.z * perpY;
+                let c1y = p.z * perpX - p.x * perpZ;
+                let c1z = p.x * perpY - p.y * perpX;
+                let len = Math.sqrt(c1x * c1x + c1y * c1y + c1z * c1z);
+                c1x /= len; c1y /= len; c1z /= len;
+
+                // 外積で垂直ベクトル2
+                let c2x = p.y * c1z - p.z * c1y;
+                let c2y = p.z * c1x - p.x * c1z;
+                let c2z = p.x * c1y - p.y * c1x;
+                len = Math.sqrt(c2x * c2x + c2y * c2y + c2z * c2z);
+                c2x /= len; c2y /= len; c2z /= len;
+
+                // 各セグメントの中心点を計算（曲がりを加える）
+                const centerPoints = [];
+                let dirX = p.x, dirY = p.y, dirZ = p.z;  // 現在の方向
+                let posX = p.x * 0.01, posY = p.y * 0.01, posZ = p.z * 0.01;  // 開始位置
+
+                // 曲がりのパラメータ
+                const bendAmount = 0.15 + seededRandom(seed) * 0.2;
+                const bendPhase = seededRandom(seed + 1) * Math.PI * 2;
+                const twistAmount = seededRandom(seed + 2) * 0.3;
+
+                for (let s = 0; s <= segments; s++) {
+                    const t = s / segments;
+                    const segLen = spikeLength / segments;
+
+                    // うねり（サイン波で曲げる）
+                    const bend = Math.sin(t * Math.PI * 2 + bendPhase) * bendAmount * t;
+                    const twist = Math.sin(t * Math.PI * 3) * twistAmount * t;
+
+                    // 曲げた方向を計算
+                    const curveX = dirX + c1x * bend + c2x * twist;
+                    const curveY = dirY + c1y * bend + c2y * twist;
+                    const curveZ = dirZ + c1z * bend + c2z * twist;
+                    const curveLen = Math.sqrt(curveX * curveX + curveY * curveY + curveZ * curveZ);
+
+                    centerPoints.push({
+                        x: posX,
+                        y: posY,
+                        z: posZ,
+                        // 太さ：根元が太く、先端に向かって細く + うねり
+                        radius: baseWidth * (1 - t * 0.9) * (1 + Math.sin(t * Math.PI * 4) * 0.2),
+                        // ローカル座標系
+                        c1x, c1y, c1z, c2x, c2y, c2z
+                    });
+
+                    // 次のセグメントへ移動
+                    posX += (curveX / curveLen) * segLen;
+                    posY += (curveY / curveLen) * segLen;
+                    posZ += (curveZ / curveLen) * segLen;
+
+                    // 方向を少し更新
+                    dirX = curveX / curveLen;
+                    dirY = curveY / curveLen;
+                    dirZ = curveZ / curveLen;
+                }
+
+                // 各セグメントの頂点を生成
+                const startIdx = vertexIndex;
+                for (let s = 0; s <= segments; s++) {
+                    const cp = centerPoints[s];
+                    const radius = cp.radius;
+                    const t = s / segments;
+
+                    // グラデーション: HSLで色相を変える
+                    const hue = (hueShift + 1.0) / 2.0;  // 0〜1にマッピング
+                    const saturation = 0.6 + satShift;
+                    const lightness = 0.2 + t * 0.25;  // 根元0.2、先端0.45
+
+                    const rgb = hslToRgb(hue, saturation, lightness);
+                    const r = rgb.r;
+                    const g = rgb.g;
+                    const b = rgb.b;
+
+                    for (let side = 0; side < sides; side++) {
+                        const angle = (side / sides) * Math.PI * 2;
+                        const cos = Math.cos(angle);
+                        const sin = Math.sin(angle);
+
+                        const vx = cp.x + (cp.c1x * cos + cp.c2x * sin) * radius;
+                        const vy = cp.y + (cp.c1y * cos + cp.c2y * sin) * radius;
+                        const vz = cp.z + (cp.c1z * cos + cp.c2z * sin) * radius;
+
+                        vertices.push(vx, vy, vz);
+                        colors.push(r, g, b);
+                        vertexIndex++;
+                    }
+                }
+
+                // 先端の頂点（1点）- 最も明るく（同じ色相で明るさMAX）
+                const tipIdx = vertexIndex;
+                const lastCenter = centerPoints[segments];
+                vertices.push(lastCenter.x, lastCenter.y, lastCenter.z);
+                // 先端は明るさ0.85で
+                const tipHue = (hueShift + 1.0) / 2.0;
+                const tipColor = hslToRgb(tipHue, 0.8, 0.55);
+                colors.push(tipColor.r, tipColor.g, tipColor.b);
+                vertexIndex++;
+
+                // 面を生成（セグメント間を接続）
+                for (let s = 0; s < segments; s++) {
+                    const ringStart1 = startIdx + s * sides;
+                    const ringStart2 = startIdx + (s + 1) * sides;
+
+                    for (let side = 0; side < sides; side++) {
+                        const next = (side + 1) % sides;
+
+                        // 2つの三角形で四角形を構成
+                        indices.push(ringStart1 + side, ringStart2 + side, ringStart2 + next);
+                        indices.push(ringStart1 + side, ringStart2 + next, ringStart1 + next);
+                    }
+                }
+
+                // 先端を閉じる
+                const lastRingStart = startIdx + segments * sides;
+                for (let side = 0; side < sides; side++) {
+                    const next = (side + 1) % sides;
+                    indices.push(lastRingStart + side, tipIdx, lastRingStart + next);
+                }
+            }
+
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+            geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            geometry.setIndex(indices);
+            geometry.computeVertexNormals();
+
+            return geometry;
+        }
+
+        init();
+
+        function init() {
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setAnimationLoop(animate);
+            document.body.appendChild(renderer.domElement);
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x0a0a0f);
+
+            camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 1, 1000);
+            camera.position.set(0, 0, 300);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.autoRotate = true;
+            controls.autoRotateSpeed = 0.5;
+
+            // Lighting - 動く光源で照らす
+            const ambientLight = new THREE.AmbientLight(0x404060, 0.8);
+            scene.add(ambientLight);
+
+            // 動くライトを作成（8個、異なる軌道・速度で周回）
+            const lightConfigs = [
+                { color: 0x00ffff, intensity: 30000, radius: 180, speed: 0.12, phase: 0, tilt: 0.3 },
+                { color: 0xff0066, intensity: 30000, radius: 200, speed: 0.15, phase: Math.PI * 0.4, tilt: 0.5 },
+                { color: 0xffff00, intensity: 25000, radius: 160, speed: 0.18, phase: Math.PI * 0.8, tilt: 0.2 },
+                { color: 0x00ff88, intensity: 25000, radius: 220, speed: 0.1, phase: Math.PI * 1.2, tilt: 0.7 },
+                { color: 0xff8800, intensity: 25000, radius: 190, speed: 0.14, phase: Math.PI * 1.6, tilt: 0.4 },
+                { color: 0xaa00ff, intensity: 22000, radius: 170, speed: 0.2, phase: Math.PI * 0.2, tilt: 0.6 },
+                { color: 0x00aaff, intensity: 22000, radius: 210, speed: 0.11, phase: Math.PI * 0.6, tilt: 0.35 },
+                { color: 0xff00aa, intensity: 22000, radius: 175, speed: 0.16, phase: Math.PI * 1.0, tilt: 0.55 },
+            ];
+
+            for (const config of lightConfigs) {
+                const light = new THREE.PointLight(config.color, config.intensity, 1500);
+                scene.add(light);
+                movingLights.push({
+                    light,
+                    radius: config.radius,
+                    speed: config.speed,
+                    phase: config.phase,
+                    tilt: config.tilt,
+                });
+            }
+
+            // Load model
+            const loader = new GLTFLoader();
+            loader.load(
+                'https://threejs.org/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb',
+                function (gltf) {
+                    document.getElementById('loading').style.display = 'none';
+
+                    const mesh = gltf.scene.children[0];
+                    const geometry = mesh.geometry;
+
+                    positions = geometry.attributes.position;
+                    normals = geometry.attributes.normal;
+
+                    // ウニ型は重いので間引く
+                    const skip = 1;
+                    count = Math.floor(positions.count / skip);
+
+                    for (let i = 0; i < count; i++) {
+                        randomOffsets.push({
+                            phase: Math.random() * Math.PI * 2,
+                            speed: 0.5 + Math.random() * 1.5,
+                            sizeBase: 0.3 + Math.random() * 0.7,
+                            rotSpeed: (Math.random() - 0.5) * 2,
+                            spikeCount: Math.floor(10 + Math.random() * 90),
+                            // 動きのタイプ: 0=ムクムク, 1=ボヨーン, 2=くるくる
+                            motionType: Math.floor(Math.random() * 3),
+                            bouncePhase: Math.random() * Math.PI * 2,
+                            bounceSpeed: 0.3 + Math.random() * 0.7,  // 遅くした
+                            spinAxis: Math.random() * 3,  // 回転軸のバリエーション
+                        });
+                    }
+
+                    document.getElementById('count').textContent = `Instances: ${count}`;
+
+                    // 5種類のウニジオメトリを用意
+                    // 大小の差をつける（太さ, 長さ, 本数, ディテール）
+                    // 大きいウニほど高ディテールで滑らかに
+                    const spikyGeos = [
+                        createSpikySphereGeometry(0.08, 0.6, 8, 1.0),    // 太くて長い、高ディテール
+                        createSpikySphereGeometry(0.05, 0.45, 16, 0.7), // やや太め
+                        createSpikySphereGeometry(0.035, 0.35, 35, 0.4),// 中間
+                        createSpikySphereGeometry(0.025, 0.25, 60, 0.2),// やや細め
+                        createSpikySphereGeometry(0.015, 0.18, 100, 0), // 細くて短い、低ディテール
+                    ];
+
+                    // 各インスタンスをランダムに5つのグループに振り分け
+                    // 大きいウニほど少なく、小さいウニほど多く
+                    const weights = [1, 3, 8, 15, 25];  // 重み（大きい→小さい）
+                    const totalWeight = weights.reduce((a, b) => a + b, 0);
+                    const groupCounts = [0, 0, 0, 0, 0];
+
+                    for (let i = 0; i < count; i++) {
+                        const r = Math.random() * totalWeight;
+                        let sum = 0;
+                        let geoIndex = 0;
+                        for (let g = 0; g < weights.length; g++) {
+                            sum += weights[g];
+                            if (r < sum) {
+                                geoIndex = g;
+                                break;
+                            }
+                        }
+                        meshAssignments.push({ geoIndex, localIndex: groupCounts[geoIndex] });
+                        groupCounts[geoIndex]++;
+                    }
+
+                    // 5色のマテリアル（ベースカラー）
+                    const matColors = [0x00ffff, 0xff0066, 0x66ff00, 0xffaa00, 0xaa00ff];
+                    const emissives = [0x001111, 0x110008, 0x081100, 0x111000, 0x100011];
+                    // 大きいウニはスムーズ、小さいウニはフラット
+                    const flatShadings = [false, false, false, true, true];
+
+                    // 各ジオメトリに対してInstancedMeshを作成
+                    for (let g = 0; g < 5; g++) {
+                        const mat = new THREE.MeshStandardMaterial({
+                            color: matColors[g],
+                            metalness: 0.5,
+                            roughness: 0.35,
+                            emissive: emissives[g],
+                            flatShading: flatShadings[g],
+                            vertexColors: true,  // 頂点カラーでグラデーション
+                        });
+                        const mesh = new THREE.InstancedMesh(spikyGeos[g], mat, groupCounts[g]);
+                        mesh.scale.set(50, 50, 50);
+                        scene.add(mesh);
+                        instancedMeshes.push(mesh);
+                    }
+
+                    updateInstances(0);
+                },
+                function (xhr) {
+                    const percent = Math.round((xhr.loaded / xhr.total) * 100);
+                    document.getElementById('loading').textContent = `Loading... ${percent}%`;
+                },
+                function (error) {
+                    console.error('Error loading model:', error);
+                    document.getElementById('loading').textContent = 'Error loading model';
+                }
+            );
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function noise3D(x, y, z) {
+            return Math.sin(x * 1.5) * Math.cos(y * 1.5) * Math.sin(z * 1.5) +
+                Math.sin(x * 3.1 + y * 2.3) * 0.5 +
+                Math.cos(y * 2.7 + z * 1.9) * 0.3 +
+                Math.sin(z * 2.1 + x * 1.7) * 0.2;
+        }
+
+        function updateInstances(time) {
+            if (instancedMeshes.length === 0 || !positions) return;
+
+            const skip = 1;
+
+            const globalThreshold =
+                Math.sin(time * 0.3) * 0.25 +
+                Math.sin(time * 0.7 + 1.5) * 0.15 +
+                Math.sin(time * 0.13) * 0.1;
+
+            for (let i = 0; i < count; i++) {
+                const idx = i * skip;
+                const px = positions.getX(idx);
+                const py = positions.getY(idx);
+                const pz = positions.getZ(idx);
+                const nx = normals.getX(idx);
+                const ny = normals.getY(idx);
+                const nz = normals.getZ(idx);
+                const rand = randomOffsets[i];
+                const assignment = meshAssignments[i];
+
+                const densityNoise = noise3D(
+                    px * 0.8 + time * 0.15,
+                    py * 0.8 + time * 0.1,
+                    pz * 0.8 - time * 0.12
+                );
+
+                const visible = densityNoise > globalThreshold;
+
+                const noiseVal = noise3D(px * 2 + time * 0.4, py * 2 + time * 0.3, pz * 2 + time * 0.35);
+                const displacement = 0.015 + noiseVal * 0.02;
+
+                dummy.position.set(
+                    px + nx * displacement,
+                    py + ny * displacement,
+                    pz + nz * displacement
+                );
+
+                let scale;
+                let scaleX = 1, scaleY = 1, scaleZ = 1;
+                const t = time * rand.bounceSpeed + rand.bouncePhase;
+
+                if (visible) {
+
+                    if (rand.motionType === 0) {
+                        // ムクムク: ゆっくり膨らんで縮む
+                        const mukumuku = Math.sin(t * 0.3) * 0.5 + 0.5;  // 0〜1
+                        const grow = Math.pow(mukumuku, 2);  // イージング
+                        scale = rand.sizeBase * (0.3 + grow * 1.5);
+                    } else if (rand.motionType === 1) {
+                        // ボヨーン: 弾むような動き
+                        const bounce = Math.abs(Math.sin(t * 0.8));
+                        const squash = Math.sin(t * 1.6) * 0.3;
+                        scale = rand.sizeBase * (0.5 + bounce * 1.2);
+                        // 縦に伸びて横に縮む
+                        scaleY = 1 + squash;
+                        scaleX = 1 - squash * 0.5;
+                        scaleZ = 1 - squash * 0.5;
+                    } else {
+                        // くるくる: サイズも波打ちながら
+                        const wave = Math.sin(t * 1.2) * 0.4;
+                        scale = rand.sizeBase * (0.7 + wave);
+                    }
+                    scale = Math.max(0.1, scale);
+                } else {
+                    scale = 0;
+                }
+                dummy.scale.set(scale * scaleX, scale * scaleY, scale * scaleZ);
+
+                // 回転も動きのタイプで変える
+                let rotX, rotY, rotZ;
+
+                if (rand.motionType === 2) {
+                    // くるくる: スピン（遅めに）
+                    const spinSpeed = 0.8 + rand.spinAxis * 0.3;
+                    rotX = time * spinSpeed * (rand.spinAxis < 1 ? 1 : 0.2);
+                    rotY = time * spinSpeed * (rand.spinAxis >= 1 && rand.spinAxis < 2 ? 1 : 0.2);
+                    rotZ = time * spinSpeed * (rand.spinAxis >= 2 ? 1 : 0.2);
+                } else if (rand.motionType === 1) {
+                    // ボヨーン: 弾むときに少し回転
+                    rotX = Math.sin(t) * 0.4;
+                    rotY = time * rand.rotSpeed * 0.15;
+                    rotZ = Math.cos(t) * 0.4;
+                } else {
+                    // ムクムク: ゆったり回転
+                    rotX = time * rand.rotSpeed * 0.1;
+                    rotY = time * rand.rotSpeed * 0.15;
+                    rotZ = Math.sin(t * 0.3) * 0.2;
+                }
+                dummy.rotation.set(rotX, rotY, rotZ);
+
+                dummy.updateMatrix();
+                instancedMeshes[assignment.geoIndex].setMatrixAt(assignment.localIndex, dummy.matrix);
+            }
+
+            for (let g = 0; g < instancedMeshes.length; g++) {
+                instancedMeshes[g].instanceMatrix.needsUpdate = true;
+            }
+
+            // 色をゆっくり変化させる（約60秒で一周）
+            const hueShift = time * 0.017;  // ゆっくり回転
+            for (let g = 0; g < instancedMeshes.length; g++) {
+                const mat = instancedMeshes[g].material;
+                const hue = (baseHues[g] + hueShift) % 1.0;
+                // 彩度と明度も少し波打たせる
+                const saturation = 0.7 + Math.sin(time * 0.1 + g) * 0.2;
+                const lightness = 0.5 + Math.sin(time * 0.08 + g * 0.5) * 0.1;
+                mat.color.setHSL(hue, saturation, lightness);
+                // emissiveも連動
+                mat.emissive.setHSL(hue, saturation * 0.3, lightness * 0.08);
+            }
+
+            // ライトを動かす（それぞれ異なる軌道で周回）
+            for (let i = 0; i < movingLights.length; i++) {
+                const ml = movingLights[i];
+                const angle = time * ml.speed + ml.phase;
+                const tiltAngle = time * ml.speed * 0.3 + ml.tilt * Math.PI;
+
+                // 傾いた円軌道
+                const x = Math.cos(angle) * ml.radius;
+                const y = Math.sin(angle) * Math.sin(tiltAngle) * ml.radius * 0.7;
+                const z = Math.sin(angle) * Math.cos(tiltAngle) * ml.radius;
+
+                ml.light.position.set(x, y, z);
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            const time = performance.now() * 0.001;
+
+            updateInstances(time);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+
+</html>
